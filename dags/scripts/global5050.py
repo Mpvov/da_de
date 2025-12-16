@@ -29,6 +29,92 @@ def fetch_data():
         return None, None
 
 
+# --- Data Validation Helper ---
+def validate_data_quality(data_list, dataset_name):
+    """
+    Validates a list of dictionaries for Completeness, Consistency, and Accuracy.
+    Converts to DataFrame temporarily for efficient vectorized checks.
+    """
+    print(f"\n--- VALIDATION CHECK: {dataset_name} ---")
+    if not data_list:
+        print("FAIL: Data list is empty.")
+        return
+
+    df = pd.DataFrame(data_list)
+
+    # 1. Completeness
+    # Convert empty strings to NaN for calculation
+    df_calc = df.replace("", np.nan)
+
+    # NEW: Check for Rows with missing data
+    rows_missing = df_calc.isnull().any(axis=1).sum()
+
+    missing_count = df_calc.isnull().sum().sum()
+    total_cells = df_calc.size
+    print(f"[Completeness] Missing/Empty values: {missing_count} ({(missing_count / total_cells) * 100:.2f}%)")
+
+    if rows_missing > 0:
+        print(f"[Completeness] WARNING: {rows_missing} rows contain missing/empty values.")
+    else:
+        print("[Completeness] PASSED: No incomplete rows found.")
+
+    # 2. Consistency
+    # Check duplicates based on all columns (converted to string to handle dicts/lists inside)
+    duplicates = df.astype(str).duplicated().sum()
+    print(f"[Consistency] Exact duplicates: {duplicates}")
+
+    # Check Date columns consistency
+    if 'date' in df.columns:
+        # Check if date is not null and is datetime
+        valid_dates = pd.to_datetime(df['date'], errors='coerce').notna().sum()
+        total_dates = len(df)
+        print(f"[Consistency] Valid formatted dates: {valid_dates}/{total_dates}")
+
+    # 3. Accuracy
+    numeric_df = df.select_dtypes(include=[np.number])
+
+    # Check for negative values
+    for col in numeric_df.columns:
+        neg_count = (df[col] < 0).sum()
+        if neg_count > 0:
+            print(f"[Accuracy] WARNING: Found {neg_count} negative values in '{col}'.")
+
+    # Specific check for Global5050 logic: Check age ranges
+    if 'age_begin' in df.columns and 'age_end' in df.columns:
+        try:
+            invalid_ages = df[
+                (pd.to_numeric(df['age_begin'], errors='coerce') >
+                 pd.to_numeric(df['age_end'], errors='coerce'))
+            ]
+            if not invalid_ages.empty:
+                print(f"[Accuracy] WARNING: Found {len(invalid_ages)} records where age_begin > age_end")
+                print(f"[Accuracy] {invalid_ages}")
+            else:
+                print("[Accuracy] Age ranges appear valid.")
+        except:
+            pass
+
+    # NEW: Z-Score Outlier Checking
+    print("[Accuracy] Checking for outliers using Z-Score (Threshold > 3)...")
+    if not numeric_df.empty:
+        # Calculate Z-scores: (Value - Mean) / Std
+        # using fillna(0) to prevent NaN if std deviation is 0
+        z_scores = np.abs((numeric_df - numeric_df.mean()) / numeric_df.std()).fillna(0)
+
+        outliers = (z_scores > 3).sum()
+        total_outliers = outliers.sum()
+
+        if total_outliers > 0:
+            print(f"[Accuracy] WARNING: Found {total_outliers} statistical outliers.")
+            for col, count in outliers.items():
+                if count > 0:
+                    print(f"   - {col}: {count} outliers")
+        else:
+            print("[Accuracy] PASSED: No significant outliers found.")
+
+    print("-------------------------------------------\n")
+
+
 # --- Data Processing Helpers ---
 
 def global_agesex_convert_date_time(data):
@@ -65,28 +151,47 @@ def global_summary_convert_date_time(data):
                         rec[key] = ""
     return processed_data
 
+def fill_data(records):
+    def fill_recursive(current, previous):
+        """Recursively fill empty strings in current with values from previous."""
+        if not isinstance(current, dict):
+            # Fill missing leaf value
+            if current == "" and previous != "":
+                return previous
+            else:
+                return current
 
-def fill_data_optimized(records):
-    """
-    Optimized filling of missing values using Pandas ffill.
-    Replaces the previous recursive dictionary approach.
-    """
+        filled = {}
+        for key, value in current.items():
+            prev_value = previous.get(key, "") if isinstance(previous, dict) else ""
+            filled[key] = fill_recursive(value, prev_value)
+        return filled
+
     if not records:
         return []
 
-    df = pd.DataFrame(records)
+    filled_records = []
+    prev_record = None
+    prev_country = None
 
-    # Forward fill missing values within each country group
-    # We first replace empty strings with NaN for ffill to work
-    df = df.replace("", np.nan)
-    df = df.groupby("country", group_keys=False).apply(lambda x: x.ffill())
+    for record in records:
+        curr_country = record.get("country")
 
-    # Fill remaining NaNs back to empty strings or defaults if needed,
-    # but keeping as None/NaN is often better for DBs.
-    # Here we revert to empty string to match original logic.
-    df = df.fillna("")
+        # When country changes, reset previous record
+        if curr_country != prev_country:
+            prev_record = None
+            prev_country = curr_country
+            filled_records.append(record.copy())  # keep first record for each country unchanged
+            prev_record = record
+            continue
 
-    return df.to_dict(orient='records')
+        # Fill missing values from previous record (same country)
+        filled_record = fill_recursive(record, prev_record)
+        filled_records.append(filled_record)
+        prev_record = filled_record  # update previous
+
+    return filled_records
+
 
 
 def format_summary_data(data):
@@ -287,7 +392,10 @@ def load_global_data_into_db(summary_data, agesex_data):
     formatted_summary = format_summary_data(processed_summary)
 
     # Using the optimized pandas filling instead of recursion
-    filled_summary = fill_data_optimized(formatted_summary)
+    filled_summary = fill_data(formatted_summary)
+
+    # --- ETL VALIDATION: Summary Data ---
+    validate_data_quality(filled_summary, "Global Summary Data")
 
     if filled_summary:
         summary_collection.insert_many(filled_summary)
@@ -295,6 +403,11 @@ def load_global_data_into_db(summary_data, agesex_data):
     print("Processing and Loading Age/Sex Data...")
     processed_agesex = global_agesex_convert_date_time(agesex_data)
     casedata, deathdata, vacdata = format_agesex_data(processed_agesex)
+
+    # --- ETL VALIDATION: Age/Sex Data ---
+    validate_data_quality(casedata, "Case by Age/Sex Data")
+    validate_data_quality(deathdata, "Deaths by Age/Sex Data")
+    validate_data_quality(vacdata, "Vaccinations by Age/Sex Data")
 
     if casedata: case_agesex_collection.insert_many(casedata)
     if deathdata: death_agesex_collection.insert_many(deathdata)

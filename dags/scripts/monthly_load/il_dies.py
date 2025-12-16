@@ -1,7 +1,6 @@
 import os
 import requests
 import pandas as pd
-import numpy as np
 from pymongo import MongoClient, UpdateOne
 import certifi
 from dotenv import load_dotenv

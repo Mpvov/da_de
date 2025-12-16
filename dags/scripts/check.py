@@ -30,10 +30,10 @@ def get_data(db_name, collection_name, uri, flatten=False):
 def check(native_coll, opt_coll, unique_keys, numeric_cols, flatten=False):
     mongo_uri = os.getenv("MONGO_URI")
 
-    print(f"--- COMPARING: {native_coll} (Native) vs {opt_coll} (Optimized) ---")
+    print(f"--- COMPARING: {native_coll} (Native) vs {opt_coll} (Edited) ---")
 
     try:
-        df_native = get_data("testing_db", native_coll, mongo_uri, flatten)
+        df_native = get_data("covid_db", native_coll, mongo_uri, flatten)
         df_opt = get_data("testing_db", opt_coll, mongo_uri, flatten)
     except Exception as e:
         print(f"Connection Failed: {e}")
@@ -63,46 +63,36 @@ def check(native_coll, opt_coll, unique_keys, numeric_cols, flatten=False):
         print(f"Skipping: Key {e} not found in columns.")
         return
 
-    # 3. Find Missing Rows (Set Difference)
-    native_idx = set(df_native.index)
-    opt_idx = set(df_opt.index)
+    # Compare Row Counts
+    common_idx = df_native.index.intersection(df_opt.index)
+    print(f"Native Rows: {len(df_native)} | Optimized Rows: {len(df_opt)}")
+    print(f"Missing in Opt: {len(df_native.index.difference(df_opt.index))}")
 
-    missing_in_opt = native_idx - opt_idx
-    extra_in_opt = opt_idx - native_idx
-
-    print(f"Rows in Native: {len(df_native)}")
-    print(f"Rows in Optimized: {len(df_opt)}")
-    print(f"Missing in Optimized: {len(missing_in_opt)}")
-    print(f"Extra in Optimized: {len(extra_in_opt)}")
-
-    # Align datasets to only shared indices for value comparison
-    shared_idx = native_idx.intersection(opt_idx)
-
-    # Select only common columns to compare
+    # Align DataFrames
     common_cols = list(set(df_native.columns).intersection(df_opt.columns))
+    df1 = df_native.loc[common_idx, common_cols].sort_index()
+    df2 = df_opt.loc[common_idx, common_cols].sort_index()
+    # Filter strictly to columns that actually exist in the aligned DF
+    valid_nums = [c for c in numeric_cols if c in df1.columns]
 
-    df1 = df_native.loc[list(shared_idx), common_cols].sort_index()
-    df2 = df_opt.loc[list(shared_idx), common_cols].sort_index()
-
-    for col in numeric_cols:
-        if col in df1.columns:
-            # errors='coerce' turns "abc" or "" into NaN, and "123" into 123.0
-            df1[col] = pd.to_numeric(df1[col], errors='coerce')
-            df1[col] = df1[col].fillna(0).round(2)
-        else:
-            print(f"Missing {col}")
-
-        if col in df2.columns:
-            df2[col] = pd.to_numeric(df2[col], errors='coerce')
-            df2[col] = df2[col].fillna(0).round(2)
-        else:
-            print(f"Missing {col}")
-
+    if valid_nums:
+        # Apply numeric conversion to all columns at once
+        df1[valid_nums] = df1[valid_nums].apply(pd.to_numeric, errors='coerce').fillna(0).round(2)
+        df2[valid_nums] = df2[valid_nums].apply(pd.to_numeric, errors='coerce').fillna(0).round(2)
 
     # Run Comparison
     # This checks if values are EXACTLY equal
     diff_mask = (df1 != df2).stack()
+    if diff_mask.any():
+        print("FOUND DIFFERENCES in the following rows/columns:")
 
+        # 2. Filter the Series to keep ONLY the True values
+        differences = diff_mask[diff_mask]
+
+        # Print the result
+        print(differences)
+    else:
+        print("No differences found.")
     # Filter only True differences (where values don't match)
     # Note: NaNs don't equal NaNs in Python, so we handle that:
     diffs = df1.compare(df2)
@@ -115,8 +105,16 @@ def check(native_coll, opt_coll, unique_keys, numeric_cols, flatten=False):
         print(diffs.head())
 
 def main():
-    # Example 1: Compare Vaccinations
-    # Keys: location, date. Numeric: daily_vaccinations
+
+    check(
+        native_coll="disease_data",  # Your Native Collection Name
+        opt_coll="disease_data",  # Your Optimized Collection Name
+        unique_keys=["date"],
+        numeric_cols=["cases", "deaths", "recovered"]
+    )
+
+    print("\n" + "=" * 30 + "\n")
+
     check(
         native_coll="countries",  # Your Native Collection Name
         opt_coll="countries",    # Your Optimized Collection Name
@@ -126,6 +124,14 @@ def main():
 
     print("\n" + "="*30 + "\n")
 
+    check(
+        native_coll="vac_data",  # Your Native Collection Name
+        opt_coll="vac_data",  # Your Optimized Collection Name
+        unique_keys=["date"],
+        numeric_cols=["daily_vaccinated", "total_vaccinated"]
+    )
+
+    print("\n" + "=" * 30 + "\n")
     check(
         native_coll="case_agesex_collection",  # Your Native Collection Name
         opt_coll="case_agesex_collection",  # Your Optimized Collection Name
@@ -165,47 +171,6 @@ def main():
 
     print("\n" + "=" * 30 + "\n")
 
-
-    check(
-        native_coll="disease_data",  # Your Native Collection Name
-        opt_coll="disease_data",  # Your Optimized Collection Name
-        unique_keys=["date"],
-        numeric_cols=["cases", "deaths", "recovered"]
-    )
-
-    print("\n" + "=" * 30 + "\n")
-
-    check(
-        native_coll="vac_data",  # Your Native Collection Name
-        opt_coll="vac_data",  # Your Optimized Collection Name
-        unique_keys=["date"],
-        numeric_cols=["daily_vaccinated", "total_vaccinated"]
-    )
-
-    print("\n" + "=" * 30 + "\n")
-
-    check(
-        native_coll="vaccinations_cleaned",  # Your Native Collection Name
-        opt_coll="vaccinations_cleaned",  # Your Optimized Collection Name
-        unique_keys=["location", "date"],
-        numeric_cols=[
-            "total_vaccinations",
-            "people_vaccinated",
-            "people_fully_vaccinated",
-            "total_boosters",
-            "daily_vaccinations_raw",
-            "daily_vaccinations",
-            "total_vaccinations_per_hundred",
-            "people_vaccinated_per_hundred",
-            "people_fully_vaccinated_per_hundred",
-            "total_boosters_per_hundred",
-            "daily_vaccinations_per_million",
-            "daily_people_vaccinated",
-            "daily_people_vaccinated_per_hundred"
-        ]
-    )
-
-    print("\n" + "=" * 30 + "\n")
     check(
         native_coll="summary_collection",  # Your Native Collection Name
         opt_coll="summary_collection",  # Your Optimized Collection Name
@@ -264,7 +229,28 @@ def main():
     )
 
     print("\n" + "=" * 30 + "\n")
+    check(
+        native_coll="vaccinations_cleaned",  # Your Native Collection Name
+        opt_coll="vaccinations_cleaned",  # Your Optimized Collection Name
+        unique_keys=["location", "date"],
+        numeric_cols=[
+            "total_vaccinations",
+            "people_vaccinated",
+            "people_fully_vaccinated",
+            "total_boosters",
+            "daily_vaccinations_raw",
+            "daily_vaccinations",
+            "total_vaccinations_per_hundred",
+            "people_vaccinated_per_hundred",
+            "people_fully_vaccinated_per_hundred",
+            "total_boosters_per_hundred",
+            "daily_vaccinations_per_million",
+            "daily_people_vaccinated",
+            "daily_people_vaccinated_per_hundred"
+        ]
+    )
 
+    print("\n" + "=" * 30 + "\n")
 
 
 if __name__ == "__main__":

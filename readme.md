@@ -8,3 +8,5 @@
 `docker-compose up --build airflow-init`
 ## Run containers
 `docker-compose up`
+## Access
+http://localhost:8080

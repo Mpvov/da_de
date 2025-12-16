@@ -1,5 +1,6 @@
 from airflow import DAG
 from airflow.operators.bash import BashOperator
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from datetime import datetime, timedelta
 import os
 
@@ -51,11 +52,84 @@ with DAG(
     [t_global5050, t_disease_sh, t_vaccinations]
 
 
-# with DAG(
-#     'covid_19_incremental_load_scripts',
-# ) as il_dag:
-#
-#     il_global5050 = BashOperator(
-#         task_id='run_disease_sh_incremental_load_script',
-#         bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "il_dies.py")}"'
-#     )
+with DAG(
+    'covid_19_incremental_load_scripts',
+    default_args=default_args,
+    description='Runs montly ETL scripts (global5050, dies, vac) with incremental load logic',
+    schedule_interval='@monthly',
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    tags=['monthly', 'covid', 'bash'],
+) as il_dag:
+
+    t_il_global5050 = BashOperator(
+        task_id='run_global5050_incremental_load_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "monthly_load/il_global5050.py")}"'
+    )
+
+    t_il_disease_sh = BashOperator(
+        task_id='run_disease_sh_incremental_load_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "monthly_load/il_dies.py")}"'
+    )
+
+    t_il_vaccinations = BashOperator(
+        task_id='run_vaccinations_incremental_load_script',
+        bash_command=f'cd "{SCRIPTS_FOLDER}" && cd "monthly_load" && python il_vac.py'
+    )
+
+    [t_il_global5050, t_il_disease_sh, t_il_vaccinations]
+
+with DAG(
+    'simulation_scripts',
+    default_args=default_args,
+    description='Runs testcase scripts to simulate functional of incremental scripts',
+    schedule_interval='@once',
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    tags=['simulation', 'covid', 'bash'],
+) as sim_dag:
+
+    t_check_start = BashOperator(
+        task_id='run_compare_start_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "check.py")}"'
+    )
+    t_check_middle = BashOperator(
+        task_id='run_compare_middle_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "check.py")}"'
+    )
+    t_check_end = BashOperator(
+        task_id='run_compare_end_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "check.py")}"'
+    )
+    t_sim_global5050 = BashOperator(
+        task_id='run_simulation_global5005_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "simulate/sim_global5050.py")}"'
+    )
+
+    t_sim_dies = BashOperator(
+        task_id='run_simulation_dies_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "simulate/sim_dies.py")}"'
+    )
+
+    t_sim_vac = BashOperator(
+        task_id='run_simulation_vac_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "simulate/sim_vac.py")}"'
+    )
+
+    t_il_global5050 = BashOperator(
+        task_id='run_global5050_incremental_load_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "monthly_load/il_global5050.py")}"'
+    )
+
+    t_il_disease_sh = BashOperator(
+        task_id='run_disease_sh_incremental_load_script',
+        bash_command=f'python "{os.path.join(SCRIPTS_FOLDER, "monthly_load/il_dies.py")}"'
+    )
+
+    t_il_vaccinations = BashOperator(
+        task_id='run_vaccinations_incremental_load_script',
+        bash_command=f'cd "{SCRIPTS_FOLDER}" && cd "monthly_load" && python il_vac.py'
+    )
+
+    t_check_start >> [t_sim_global5050, t_sim_dies, t_sim_vac] >> t_check_middle >> [t_il_global5050, t_il_disease_sh, t_il_vaccinations] >> t_check_end
+

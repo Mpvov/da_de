@@ -1,5 +1,6 @@
 import os
 import pandas as pd
+import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 import certifi
@@ -8,6 +9,7 @@ from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
+
 
 def load_data(filepath):
     """
@@ -36,6 +38,72 @@ def summarize_data(df, dataset_name=""):
     print("\n4. Descriptive statistics:")
     print(df.describe().T)
     print(f"--- END OF OVERVIEW REPORT ---")
+
+
+def perform_validation_checks(df):
+    """
+    Applies strict validation rules: Completeness, Consistency, Accuracy.
+    Returns True if data is acceptable, False otherwise (or just logs warnings).
+    """
+    print("\n\n--- EXECUTING VALIDATION CHECKS (ETL STEP) ---")
+
+    # 1. Completeness Check
+    missing_count = df.isnull().sum().sum()
+
+    # NEW: Check specifically for rows with missing data
+    rows_missing = df.isnull().any(axis=1).sum()
+
+    if missing_count == 0:
+        print("[Completeness] PASSED: No missing values found.")
+    else:
+        print(f"[Completeness] WARNING: Found {missing_count} missing values.")
+        print(f"[Completeness] WARNING: {rows_missing} rows contain missing data.")
+
+    # 2. Consistency Check
+    # Check for duplicates
+    dup_count = df.duplicated().sum()
+    if dup_count == 0:
+        print("[Consistency] PASSED: No duplicate rows found.")
+    else:
+        print(f"[Consistency] WARNING: Found {dup_count} duplicate rows.")
+
+    # Check Date type consistency
+    if pd.api.types.is_datetime64_any_dtype(df['date']):
+        print("[Consistency] PASSED: 'date' column is valid datetime.")
+    else:
+        print("[Consistency] FAILED: 'date' column is not datetime.")
+
+    # 3. Accuracy Check
+    numeric_df = df.select_dtypes(include=[np.number])
+
+    # Check for negative vaccinations
+    neg_daily = (df['daily_vaccinations'] < 0).sum()
+    if neg_daily == 0:
+        print("[Accuracy] PASSED: No negative daily vaccinations found.")
+    else:
+        print(f"[Accuracy] WARNING: Found {neg_daily} negative values in 'daily_vaccinations'.")
+
+    # NEW: Z-Score Outlier Checking
+    print("[Accuracy] Checking for outliers using Z-Score (Threshold > 3)...")
+    if not numeric_df.empty:
+        # Calculate Z-scores: (Value - Mean) / Std
+        # using fillna(0) to prevent NaN if std deviation is 0
+        z_scores = np.abs((numeric_df - numeric_df.mean()) / numeric_df.std()).fillna(0)
+
+        outliers = (z_scores > 3).sum()
+        total_outliers = outliers.sum()
+
+        if total_outliers > 0:
+            print(f"[Accuracy] WARNING: Found {total_outliers} statistical outliers (Z > 3).")
+            for col, count in outliers.items():
+                if count > 0:
+                    print(f"   - {col}: {count} outliers")
+        else:
+            print("[Accuracy] PASSED: No significant outliers found.")
+
+    print("--- VALIDATION COMPLETE ---\n")
+    return True
+
 
 def clean_and_preprocess(df):
     """
@@ -166,6 +234,9 @@ def main():
     if df is not None:
         summarize_data(df, dataset_name="original")
         df_cleaned = clean_and_preprocess(df)
+
+        # --- ETL Step: Validation Check ---
+        perform_validation_checks(df_cleaned)
 
         # Uncomment to view charts
         # analyze_and_visualize(df_cleaned)
